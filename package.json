@@ -1,0 +1,13 @@
+{
+  "name": "com.ted.uniscript",
+  "displayName": "UniScript",
+  "version": "1.0.0",
+  "description": "tool for animator APD",
+  "author": "Ted",
+  "keywords": [
+    "lipsync",
+    "animation",
+    "editor"
+  ],
+  "unity": "2019.4"
+}
