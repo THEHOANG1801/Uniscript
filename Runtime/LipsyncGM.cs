@@ -88,7 +88,7 @@ public partial class LipsyncGM : MonoBehaviour
         [Tooltip("Maximum tongue bend angle in degrees for the D/T/N/L viseme.")]
         public float tongueAngle = 25f;
         [Range(0.2f, 2f)] public float amplitude = 1f;
-        [Tooltip("Folder for generated .anim files. Leave empty to use Animation/Lipsync beside the rig or prefab.")]
+        [Tooltip("Folder for generated .anim files. Leave empty to use Animations/Lipsync beside the rig or prefab.")]
         public string outputFolder = "";
     }
 

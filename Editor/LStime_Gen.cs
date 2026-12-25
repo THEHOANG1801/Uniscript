@@ -33,6 +33,29 @@ public class LStime_Gen : EditorWindow
         window.sourceTextFile = null;
         window.manualText = component != null ? component.text ?? "" : "";
         window.sourceAudio = component != null ? component.GetAudioClip() : null;
+
+        if (component != null && EditorUtility.IsPersistent(component))
+        {
+            string prefabPath = AssetDatabase.GetAssetPath(component.gameObject);
+            if (!string.IsNullOrEmpty(prefabPath) && prefabPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+            {
+                window.target = null;
+                PrefabStageUtility.OpenPrefab(prefabPath);
+                EditorApplication.delayCall += () =>
+                {
+                    if (window == null) return;
+                    PrefabStage stage = PrefabStageUtility.GetCurrentPrefabStage();
+                    if (stage != null && stage.assetPath == prefabPath && stage.prefabContentsRoot != null)
+                        window.target = stage.prefabContentsRoot.GetComponentInChildren<LipsyncGM>(true);
+                    window.Repaint();
+                };
+            }
+            else
+            {
+                window.target = null;
+                window.statusMessage = "This rig is a model asset. Create an editable prefab to assign the generated timeline.";
+            }
+        }
         window.Show();
         window.Focus();
     }
@@ -41,7 +64,6 @@ public class LStime_Gen : EditorWindow
     {
         if (component == null) return "Select a LipsyncGM component first.";
         if (string.IsNullOrWhiteSpace(component.text)) return "LipsyncGM Text is empty.";
-        if (!component.HasBakedData) return "Bake the LipsyncGM mouth poses before generating a timeline.";
 
         AudioClip inputAudio = component.GetAudioClip();
         if (inputAudio != null && inputAudio.loadType == AudioClipLoadType.Streaming)
@@ -51,9 +73,8 @@ public class LStime_Gen : EditorWindow
         string buildInfo;
         try
         {
-            data = component.GenerateTimeFileData(component.text, inputAudio);
+            data = BuildTimeFileData(component, component.text, inputAudio, out buildInfo);
             bool hasAudioIdentity = AddAudioFileIdentity(data, inputAudio);
-            buildInfo = component.DebugInfo;
             if (inputAudio == null)
                 buildInfo += "\nNo AudioClip is assigned; source audio path and SHA-256 are empty.";
             else if (!hasAudioIdentity)
@@ -98,7 +119,7 @@ public class LStime_Gen : EditorWindow
 
             Undo.RecordObject(component, "Generate and Assign LipSync Timeline");
             component.timeFile = imported;
-            EditorUtility.SetDirty(component);
+            MarkTargetDirty(component);
             if (!EditorUtility.IsPersistent(component) && component.gameObject.scene.IsValid())
                 EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
             component.BuildTimeline();
@@ -115,10 +136,10 @@ public class LStime_Gen : EditorWindow
     void OnGUI()
     {
         EditorGUILayout.HelpBox(
-            "Build a pose timeline using a LipsyncGM rig's current slots and analysis settings. The .lstime stores pose names, times, amplitudes, and emotion keys.",
+            "Generate a standalone .lstime from text and audio. A LipsyncGM rig is optional; assign one only if you also want to load the generated timeline onto it.",
             MessageType.Info);
 
-        target = (LipsyncGM)EditorGUILayout.ObjectField("LipsyncGM Rig", target, typeof(LipsyncGM), true);
+        target = (LipsyncGM)EditorGUILayout.ObjectField("LipsyncGM Rig (optional)", target, typeof(LipsyncGM), true);
         sourceAudio = (AudioClip)EditorGUILayout.ObjectField("Source Audio", sourceAudio, typeof(AudioClip), false);
         sourceTextFile = (TextAsset)EditorGUILayout.ObjectField("Text File (optional)", sourceTextFile, typeof(TextAsset), false);
 
@@ -136,9 +157,14 @@ public class LStime_Gen : EditorWindow
                 MessageType.None);
         }
 
-        assignTimelineToTarget = EditorGUILayout.ToggleLeft("Assign generated .lstime to LipsyncGM", assignTimelineToTarget);
-        using (new EditorGUI.DisabledScope(!assignTimelineToTarget))
-            assignAudioForPlayback = EditorGUILayout.ToggleLeft("Also set source audio for playback", assignAudioForPlayback);
+        using (new EditorGUI.DisabledScope(target == null))
+        {
+            assignTimelineToTarget = EditorGUILayout.ToggleLeft("Assign generated .lstime to LipsyncGM", assignTimelineToTarget);
+            using (new EditorGUI.DisabledScope(!assignTimelineToTarget || target == null))
+                assignAudioForPlayback = EditorGUILayout.ToggleLeft("Also set source audio for playback", assignAudioForPlayback);
+        }
+        if (target == null)
+            EditorGUILayout.HelpBox("No rig selected: the timeline will be saved as a standalone asset. To play it later, assign it to a LipsyncGM with baked pose data.", MessageType.None);
 
         string inputText = sourceTextFile != null ? sourceTextFile.text : manualText;
         bool audioCanBeAnalyzed = sourceAudio != null && sourceAudio.loadType != AudioClipLoadType.Streaming;
@@ -150,7 +176,7 @@ public class LStime_Gen : EditorWindow
         }
 
         EditorGUILayout.Space(6f);
-        using (new EditorGUI.DisabledScope(target == null || !audioCanBeAnalyzed || string.IsNullOrWhiteSpace(inputText)))
+        using (new EditorGUI.DisabledScope(!audioCanBeAnalyzed || string.IsNullOrWhiteSpace(inputText)))
         {
             if (GUILayout.Button("Generate .lstime", GUILayout.Height(30f)))
                 Generate(inputText);
@@ -250,26 +276,20 @@ public class LStime_Gen : EditorWindow
 
     void Generate(string inputText)
     {
-        if (target == null || sourceAudio == null || string.IsNullOrWhiteSpace(inputText)) return;
-        if (!target.HasBakedData)
-        {
-            statusMessage = "The selected LipsyncGM rig has no baked mouth pose data. Bake its pose slots before generating a timeline.";
-            return;
-        }
+        if (sourceAudio == null || string.IsNullOrWhiteSpace(inputText)) return;
 
         LipsyncTimeFileData data;
         string buildInfo;
         try
         {
-            data = target.GenerateTimeFileData(inputText, sourceAudio);
+            data = BuildTimeFileData(target, inputText, sourceAudio, out buildInfo);
             bool hasAudioIdentity = AddAudioFileIdentity(data, sourceAudio);
-            buildInfo = target.DebugInfo;
             if (!hasAudioIdentity)
                 buildInfo += "\nThe source clip has no readable project asset file; its audio path or SHA-256 could not be recorded.";
         }
         catch (Exception e)
         {
-            target.BuildTimeline();
+            if (target != null) target.BuildTimeline();
             statusMessage = "Could not analyze the inputs: " + e.Message;
             Debug.LogException(e);
             return;
@@ -277,7 +297,7 @@ public class LStime_Gen : EditorWindow
 
         if (data == null || data.poses == null || data.poses.Count == 0)
         {
-            target.BuildTimeline();
+            if (target != null) target.BuildTimeline();
             statusMessage = "No pose keys were generated. Check the text and the rig's pose slots.";
             return;
         }
@@ -289,7 +309,7 @@ public class LStime_Gen : EditorWindow
             "Save the timeline next to its source audio using the same file name.", saveFolder);
         if (string.IsNullOrEmpty(assetPath))
         {
-            target.BuildTimeline();
+            if (target != null) target.BuildTimeline();
             return;
         }
 
@@ -304,11 +324,11 @@ public class LStime_Gen : EditorWindow
             if (imported == null)
             {
                 statusMessage = "The .lstime file was written, but Unity did not import it as a TextAsset. Check the .lstime importer.";
-                target.BuildTimeline();
+                if (target != null) target.BuildTimeline();
                 return;
             }
 
-            if (assignTimelineToTarget)
+            if (target != null && assignTimelineToTarget)
             {
                 Undo.RecordObject(target, "Assign LipSync Timeline");
                 target.timeFile = imported;
@@ -318,23 +338,53 @@ public class LStime_Gen : EditorWindow
                     if (target.audioSource == null)
                         target.audioSource = target.GetComponent<AudioSource>();
                 }
-                EditorUtility.SetDirty(target);
+                MarkTargetDirty(target);
                 if (!EditorUtility.IsPersistent(target) && target.gameObject.scene.IsValid())
                     EditorSceneManager.MarkSceneDirty(target.gameObject.scene);
                 target.BuildTimeline();
             }
             else
             {
-                target.BuildTimeline();
+                if (target != null) target.BuildTimeline();
             }
 
             statusMessage = "Generated " + assetPath + "\n" + buildInfo;
         }
         catch (Exception e)
         {
-            target.BuildTimeline();
+            if (target != null) target.BuildTimeline();
             statusMessage = "Could not generate .lstime: " + e.Message;
             Debug.LogException(e);
         }
+    }
+
+    static LipsyncTimeFileData BuildTimeFileData(LipsyncGM settingsSource, string inputText, AudioClip inputAudio, out string buildInfo)
+    {
+        GameObject temporaryObject = null;
+        LipsyncGM generator = settingsSource;
+        if (generator == null)
+        {
+            temporaryObject = new GameObject("LStimeGeneratorAnalysis") { hideFlags = HideFlags.HideAndDontSave };
+            generator = temporaryObject.AddComponent<LipsyncGM>();
+        }
+
+        try
+        {
+            LipsyncTimeFileData data = generator.GenerateTimeFileData(inputText, inputAudio);
+            buildInfo = generator.DebugInfo;
+            return data;
+        }
+        finally
+        {
+            if (temporaryObject != null) UnityEngine.Object.DestroyImmediate(temporaryObject);
+        }
+    }
+
+    static void MarkTargetDirty(LipsyncGM component)
+    {
+        if (component == null) return;
+        EditorUtility.SetDirty(component);
+        if (PrefabUtility.IsPartOfPrefabInstance(component))
+            PrefabUtility.RecordPrefabInstancePropertyModifications(component);
     }
 }

@@ -557,7 +557,18 @@ public static class LipSyncPoseSuggester
 
     static string CharName(LipsyncGM ls)
     {
-        return Regex.Replace(ls.name, "[^A-Za-z0-9_\\-]", "_");
+        string name = ls != null ? ls.name : "Character";
+        string[] markers = { "anim", "rig", "standardscaler" };
+        int cutAt = name.Length;
+        foreach (string marker in markers)
+        {
+            int index = name.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index >= 0 && index < cutAt) cutAt = index;
+        }
+
+        name = name.Substring(0, cutAt).TrimEnd('_', '-', ' ');
+        name = Regex.Replace(name, "[^A-Za-z0-9_\\-]", "_");
+        return string.IsNullOrEmpty(name) ? "Character" : name;
     }
 
     static string GetDefaultOutputFolder(LipsyncGM ls)
@@ -571,11 +582,11 @@ public static class LipSyncPoseSuggester
 
         if (string.IsNullOrEmpty(rigPath)) rigPath = AssetDatabase.GetAssetPath(rigAsset);
         if (string.IsNullOrEmpty(rigPath) || !rigPath.StartsWith("Assets/", StringComparison.Ordinal))
-            return "Assets/Animation/Lipsync";
+            return "Assets/Animations/Lipsync";
 
         int directoryEnd = rigPath.LastIndexOf('/');
         string rigDirectory = directoryEnd >= 0 ? rigPath.Substring(0, directoryEnd) : "Assets";
-        return rigDirectory + "/Animation/Lipsync";
+        return rigDirectory + "/Animations/Lipsync";
     }
 
     static string EnsureFolder(LipsyncGM ls)
@@ -721,7 +732,7 @@ public static class LipSyncPoseSuggester
             var r = new Quaternion[active.Count];
             for (int i = 0; i < active.Count; i++) { p[i] = pos[v][active[i]]; r[i] = rot[v][active[i]]; }
 
-            string cname = CharName(ls) + "_Lip_" + name;
+            string cname = CharName(ls) + "_LS_" + name;
             AnimationClip clip = MakeClip(cname, f.root, boneList, p, r);
             slot.clip = SaveClip(clip, folder + "/" + cname + ".anim");
             slot.sampleTime = 0f;
@@ -748,7 +759,7 @@ public static class LipSyncPoseSuggester
         for (int i = 0; i < set.Count; i++) { pos[i] = set[i].localPosition; rot[i] = set[i].localRotation; }
 
         string folder = EnsureFolder(ls);
-        string cname = CharName(ls) + "_Lip_" + slot.name;
+        string cname = CharName(ls) + "_LS_" + slot.name;
         Undo.RecordObject(ls, "Save lip pose");
         AnimationClip clip = MakeClip(cname, root, set, pos, rot);
         slot.clip = SaveClip(clip, folder + "/" + cname + ".anim");
