@@ -580,7 +580,7 @@ public static class LipsyncGMPreset
     public static bool TryLoadForSpawnedPrefab(LipsyncGM target, GameObject spawnedRoot, GameObject sourcePrefab, out string report)
     {
         report = null;
-        if (target == null || spawnedRoot == null || sourcePrefab == null) return false;
+        if (target == null || spawnedRoot == null) return false;
 
         // Prefer the preset explicitly chosen for this LipsyncGM in its Inspector.
         // This also handles prefab and rig naming differences in toy catalogs.
@@ -598,6 +598,12 @@ public static class LipsyncGMPreset
                     " for spawned " + spawnedRoot.name + ". Baked runtime poses.\n" + report;
                 return true;
             }
+        }
+
+        if (sourcePrefab == null)
+        {
+            report = "Could not resolve the spawned prefab source, and no valid preset is assigned to LipsyncGM.";
+            return false;
         }
 
         string prefabPath = AssetDatabase.GetAssetPath(sourcePrefab).Replace('\\', '/');

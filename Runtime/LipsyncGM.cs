@@ -6,6 +6,7 @@ using UnityEngine;
 #if UNITY_EDITOR
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using System.Reflection;
 #endif
 
 [Serializable]
@@ -39,6 +40,84 @@ public class LipsyncTimeEmotion
 [DisallowMultipleComponent]
 public partial class LipsyncGM : MonoBehaviour
 {
+#if UNITY_EDITOR
+    static readonly Dictionary<int, int> autoPresetAttempts = new Dictionary<int, int>();
+    static readonly Dictionary<int, float> nextAutoPresetRetry = new Dictionary<int, float>();
+
+    [InitializeOnLoadMethod]
+    static void RegisterSpawnPresetWatcher()
+    {
+        EditorApplication.update -= ScanSpawnedPrefabPresets;
+        EditorApplication.update += ScanSpawnedPrefabPresets;
+        EditorApplication.playModeStateChanged -= ResetSpawnPresetAttempts;
+        EditorApplication.playModeStateChanged += ResetSpawnPresetAttempts;
+    }
+
+    static void ResetSpawnPresetAttempts(PlayModeStateChange state)
+    {
+        if (state == PlayModeStateChange.ExitingPlayMode || state == PlayModeStateChange.EnteredEditMode)
+        {
+            autoPresetAttempts.Clear();
+            nextAutoPresetRetry.Clear();
+        }
+    }
+
+    static void ScanSpawnedPrefabPresets()
+    {
+        if (!EditorApplication.isPlaying) return;
+        foreach (LipsyncGM target in Resources.FindObjectsOfTypeAll<LipsyncGM>())
+        {
+            if (target == null || EditorUtility.IsPersistent(target) || !target.gameObject.scene.IsValid()) continue;
+            int componentId = target.GetInstanceID();
+            foreach (Animator animator in target.GetComponentsInChildren<Animator>(true))
+            {
+                if (animator == null || animator.transform == target.transform) continue;
+                GameObject spawnedRoot = PrefabUtility.GetOutermostPrefabInstanceRoot(animator.gameObject);
+                if (spawnedRoot == null || spawnedRoot.transform == target.transform) spawnedRoot = animator.gameObject;
+                int rootId = spawnedRoot.GetInstanceID();
+                int attemptedRoot;
+                if (autoPresetAttempts.TryGetValue(componentId, out attemptedRoot) && attemptedRoot == rootId) break;
+                float retryAt;
+                if (nextAutoPresetRetry.TryGetValue(componentId, out retryAt) && Time.realtimeSinceStartup < retryAt) break;
+
+                GameObject source = PrefabUtility.GetCorrespondingObjectFromSource(spawnedRoot);
+                if (source == null) source = PrefabUtility.GetCorrespondingObjectFromOriginalSource(spawnedRoot);
+                if (source != null && !EditorUtility.IsPersistent(source)) source = null;
+                nextAutoPresetRetry[componentId] = Time.realtimeSinceStartup + 1f;
+
+                Type presetType = null;
+                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    presetType = assembly.GetType("LipsyncGMPreset");
+                    if (presetType != null) break;
+                }
+                MethodInfo loader = presetType != null
+                    ? presetType.GetMethod("TryLoadForSpawnedPrefab", BindingFlags.Public | BindingFlags.Static)
+                    : null;
+                if (loader == null)
+                {
+                    Debug.LogError("LipsyncGM: preset loader API was not found in the Editor assembly.", target);
+                    break;
+                }
+
+                object[] args = { target, spawnedRoot, source, null };
+                try
+                {
+                    bool loaded = (bool)loader.Invoke(null, args);
+                    if (loaded)
+                    {
+                        autoPresetAttempts[componentId] = rootId;
+                        Debug.Log("LipsyncGM auto-load: " + args[3], target);
+                    }
+                    else Debug.LogWarning("LipsyncGM auto-load failed: " + (args[3] as string ?? "Loader returned no details."), target);
+                }
+                catch (Exception e) { Debug.LogException(e, target); }
+                break;
+            }
+        }
+    }
+#endif
+
     [Serializable]
     public class VisemeSlot
     {
