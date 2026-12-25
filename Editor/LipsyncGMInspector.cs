@@ -20,6 +20,10 @@ public class LipsyncGMInspector : Editor
 
         EditorGUILayout.Space(8f);
         LipsyncGM component = (LipsyncGM)target;
+        if (GUILayout.Button("Generate .lstime from Current Text", GUILayout.Height(26f)))
+            SetStatus(LStime_Gen.GenerateFromCurrent(component));
+
+        EditorGUILayout.Space(6f);
         LipsyncGMPreset.DrawGUI(component, action => pendingAction = action, SetStatus);
 
         if (!string.IsNullOrEmpty(statusMessage))

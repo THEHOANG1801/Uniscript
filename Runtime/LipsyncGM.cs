@@ -7,6 +7,37 @@ using UnityEngine;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 #endif
+
+[Serializable]
+public class LipsyncTimeFileData
+{
+    public int version = 1;
+    public string sourceText = "";
+    public string sourceAudio = "";
+    public string sourceAudioPath = "";
+    public string sourceAudioSha256 = "";
+    public float duration;
+    public List<LipsyncTimePose> poses = new List<LipsyncTimePose>();
+    public List<LipsyncTimeEmotion> emotions = new List<LipsyncTimeEmotion>();
+}
+
+[Serializable]
+public class LipsyncTimePose
+{
+    public float time;
+    public string pose;
+    public float amplitude = 1f;
+    public float importance = 1f;
+}
+
+[Serializable]
+public class LipsyncTimeEmotion
+{
+    public float time;
+    public float happy;
+    public float sad;
+}
+
 [DisallowMultipleComponent]
 public partial class LipsyncGM : MonoBehaviour
 {
@@ -90,6 +121,10 @@ public partial class LipsyncGM : MonoBehaviour
 
     [Header("Viseme")]
     public List<VisemeSlot> slots = new List<VisemeSlot>();
+
+    [Header("Prebuilt Timeline")]
+    [Tooltip("When assigned, LipsyncGM reads this pose timeline instead of analyzing Text and Audio Clip. Audio can still play through Audio Source.")]
+    public TextAsset timeFile;
 
     [Header("Text")]
     [TextArea(2, 6)] public string text = "Hello everyone";
@@ -299,12 +334,21 @@ public partial class LipsyncGM : MonoBehaviour
     }
 
 
-    void Start() { if (playOnStart) Speak(); }
+    void Start()
+    {
+        if (playOnStart || timeFile != null)
+            Speak();
+    }
 
     public void Speak()
     {
         BuildTimeline();
-        if (duration <= 0f || !HasBakedData)
+        if (duration <= 0f)
+        {
+            Debug.LogWarning("LipsyncGM: no usable timeline is available. " + DebugInfo, this);
+            return;
+        }
+        if (!HasBakedData)
         {
             Debug.LogWarning("LipsyncGM: no baked pose data. Bake Poses in the Editor first.");
             return;
@@ -689,20 +733,53 @@ public partial class LipsyncGM : MonoBehaviour
 
     public void BuildTimeline()
     {
-        keys.Clear();
-        emoKeys.Clear();
-        resolveCache.Clear();
-        debugSegments.Clear();
-        DebugEnvelope = null;
-        DebugEnvHop = 0f;
-        DebugEnvRef = 0f;
-        DebugRate = 0f;
-        DebugInfo = "";
-        duration = 0f;
-        envLoaded = false;
+        if (timeFile != null)
+        {
+            BuildTimelineFromFile();
+            return;
+        }
+
+        BuildTimelineFromInputs(text, GetAudioClip());
+    }
+
+    public LipsyncTimeFileData GenerateTimeFileData(string inputText, AudioClip inputAudio)
+    {
+        BuildTimelineFromInputs(inputText, inputAudio);
+
+        var data = new LipsyncTimeFileData
+        {
+            sourceText = inputText ?? "",
+            sourceAudio = inputAudio != null ? inputAudio.name : "",
+            duration = duration
+        };
+        foreach (var key in keys)
+        {
+            data.poses.Add(new LipsyncTimePose
+            {
+                time = key.time,
+                pose = key.slot,
+                amplitude = key.amp,
+                importance = key.imp
+            });
+        }
+        foreach (var emotionKey in emoKeys)
+        {
+            data.emotions.Add(new LipsyncTimeEmotion
+            {
+                time = emotionKey.time,
+                happy = emotionKey.happy,
+                sad = emotionKey.sad
+            });
+        }
+        return data;
+    }
+
+    void BuildTimelineFromInputs(string inputText, AudioClip clip)
+    {
+        ClearTimelineState();
 
         List<EmoMark> marks;
-        List<Word> words = ParseWords(text ?? "", emotionIntensity, out marks);
+        List<Word> words = ParseWords(inputText ?? "", emotionIntensity, out marks);
         if (words.Count == 0) return;
 
         var toks = new List<TTok>();
@@ -711,7 +788,6 @@ public partial class LipsyncGM : MonoBehaviour
         float restEnd, total;
         bool audioMode = false;
 
-        AudioClip clip = GetAudioClip();
         List<Vector2> segs = clip != null ? AnalyzeSpeech(clip) : null;
 
         if (segs != null && segs.Count > 0)
@@ -736,6 +812,111 @@ public partial class LipsyncGM : MonoBehaviour
                       "rate ≈ " + DebugRate.ToString("0.0") + " syllables/s, kept " +
                       kept + "/" + before + " visemes (" + (before > 0 ? Mathf.RoundToInt(100f * kept / before) : 100) + "%)";
         DebugInfo = string.IsNullOrEmpty(DebugInfo) ? info : DebugInfo + "\n" + info;
+    }
+
+    void ClearTimelineState()
+    {
+        keys.Clear();
+        emoKeys.Clear();
+        resolveCache.Clear();
+        debugSegments.Clear();
+        DebugEnvelope = null;
+        DebugEnvHop = 0f;
+        DebugEnvRef = 0f;
+        DebugRate = 0f;
+        DebugInfo = "";
+        duration = 0f;
+        envLoaded = false;
+    }
+
+    void BuildTimelineFromFile()
+    {
+        ClearTimelineState();
+        LipsyncTimeFileData data;
+        try
+        {
+            data = JsonUtility.FromJson<LipsyncTimeFileData>(timeFile.text);
+        }
+        catch (Exception e)
+        {
+            DebugInfo = "Could not read .lstime: " + e.Message;
+            Debug.LogWarning("LipsyncGM: " + DebugInfo, this);
+            return;
+        }
+
+        if (data == null || data.version != 1 || data.poses == null || data.poses.Count == 0)
+        {
+            DebugInfo = "Invalid or empty .lstime file. Expected version 1 with at least one pose.";
+            Debug.LogWarning("LipsyncGM: " + DebugInfo, this);
+            return;
+        }
+
+        var orderedPoses = new List<LipsyncTimePose>(data.poses);
+        orderedPoses.Sort((a, b) =>
+        {
+            float ta = a != null ? a.time : float.PositiveInfinity;
+            float tb = b != null ? b.time : float.PositiveInfinity;
+            return ta.CompareTo(tb);
+        });
+        int missingSlots = 0;
+        float lastTime = 0f;
+        foreach (var pose in orderedPoses)
+        {
+            if (pose == null || float.IsNaN(pose.time) || float.IsInfinity(pose.time) || string.IsNullOrEmpty(pose.pose))
+                continue;
+            float poseTime = Mathf.Max(0f, pose.time);
+            float amplitude = float.IsNaN(pose.amplitude) || float.IsInfinity(pose.amplitude)
+                ? 1f : Mathf.Clamp(pose.amplitude, 0f, 2f);
+            float importance = float.IsNaN(pose.importance) || float.IsInfinity(pose.importance)
+                ? 1f : pose.importance;
+            keys.Add(new Key
+            {
+                time = poseTime,
+                slot = pose.pose,
+                imp = importance,
+                amp = amplitude
+            });
+            lastTime = Mathf.Max(lastTime, poseTime);
+            if (pose.pose != "Rest" && (slots == null || !slots.Exists(s => s != null && s.name == pose.pose)))
+                missingSlots++;
+        }
+
+        if (keys.Count == 0)
+        {
+            DebugInfo = "The .lstime file has no usable pose keys.";
+            Debug.LogWarning("LipsyncGM: " + DebugInfo, this);
+            return;
+        }
+
+        if (data.emotions != null)
+        {
+            var orderedEmotions = new List<LipsyncTimeEmotion>(data.emotions);
+            orderedEmotions.Sort((a, b) =>
+            {
+                float ta = a != null ? a.time : float.PositiveInfinity;
+                float tb = b != null ? b.time : float.PositiveInfinity;
+                return ta.CompareTo(tb);
+            });
+            foreach (var emotionKey in orderedEmotions)
+            {
+                if (emotionKey == null || float.IsNaN(emotionKey.time) || float.IsInfinity(emotionKey.time)) continue;
+                emoKeys.Add(new EmoKey
+                {
+                    time = Mathf.Max(0f, emotionKey.time),
+                    happy = float.IsNaN(emotionKey.happy) || float.IsInfinity(emotionKey.happy)
+                        ? 0f : Mathf.Clamp01(emotionKey.happy),
+                    sad = float.IsNaN(emotionKey.sad) || float.IsInfinity(emotionKey.sad)
+                        ? 0f : Mathf.Clamp01(emotionKey.sad)
+                });
+            }
+        }
+
+        float fileDuration = float.IsNaN(data.duration) || float.IsInfinity(data.duration)
+            ? 0f : Mathf.Max(0f, data.duration);
+        duration = Mathf.Max(fileDuration, lastTime + 0.05f);
+        DebugInfo = "Loaded .lstime: " + keys.Count + " poses, " + duration.ToString("0.00") + " s";
+        if (missingSlots > 0)
+            DebugInfo += "\n" + missingSlots + " pose slot(s) are not present on this LipsyncGM.";
     }
 
     void AlignBySpeed(List<Word> words, List<TTok> toks, List<float> segRates, List<Vector2> gaps,

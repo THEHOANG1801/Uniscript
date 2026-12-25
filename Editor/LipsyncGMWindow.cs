@@ -173,6 +173,16 @@ public class LipsyncGMWindow : EditorWindow
         LipsyncGMPreset.DrawGUI(target, a => pending = a, Notify);
         EditorGUILayout.Space(8);
 
+        EditorGUILayout.LabelField("Prebuilt Timeline", EditorStyles.boldLabel);
+        EditorGUILayout.PropertyField(so.FindProperty("timeFile"), new GUIContent(".lstime File"));
+        if (GUILayout.Button("Generate .lstime from Current Text", GUILayout.Height(25f)))
+            pending = () => Notify(LStime_Gen.GenerateFromCurrent(target));
+        if (target.timeFile != null)
+            EditorGUILayout.HelpBox(
+                "This .lstime drives pose timing. Text and audio analysis are bypassed; Audio Source can still play a clip in sync.",
+                MessageType.Info);
+        EditorGUILayout.Space(4);
+
         EditorGUILayout.LabelField("1. Skeleton & Poses", EditorStyles.boldLabel);
         EditorGUILayout.PropertyField(so.FindProperty("sampleRoot"));
         EditorGUILayout.PropertyField(so.FindProperty("mouthRoot"), new GUIContent("Mouth Root (optional, for quick setup)"));
@@ -364,7 +374,7 @@ public class LipsyncGMWindow : EditorWindow
 
         EditorGUILayout.Space(4);
         EditorGUILayout.LabelField("Audio Sync", EditorStyles.boldLabel);
-        EditorGUILayout.PropertyField(so.FindProperty("audioClip"), new GUIContent("Audio Clip (for analysis)"));
+        EditorGUILayout.PropertyField(so.FindProperty("audioClip"), new GUIContent("Audio Clip (analysis / playback)"));
         EditorGUILayout.PropertyField(so.FindProperty("audioSource"));
         EditorGUILayout.PropertyField(so.FindProperty("silenceDb"), new GUIContent("Silence Threshold (dB)"));
         EditorGUILayout.PropertyField(so.FindProperty("minSilence"), new GUIContent("Minimum Silence (s)"));
