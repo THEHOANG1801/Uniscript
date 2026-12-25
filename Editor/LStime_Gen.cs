@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -74,11 +73,8 @@ public class LStime_Gen : EditorWindow
         try
         {
             data = BuildTimeFileData(component, component.text, inputAudio, out buildInfo);
-            bool hasAudioIdentity = AddAudioFileIdentity(data, inputAudio);
             if (inputAudio == null)
-                buildInfo += "\nNo AudioClip is assigned; source audio path and SHA-256 are empty.";
-            else if (!hasAudioIdentity)
-                buildInfo += "\nThe source clip has no readable project asset file; its audio path or SHA-256 could not be recorded.";
+                buildInfo += "\nNo AudioClip is assigned.";
         }
         catch (Exception e)
         {
@@ -246,34 +242,6 @@ public class LStime_Gen : EditorWindow
             fileName = fileName.Replace(invalid, '_');
     }
 
-    static bool AddAudioFileIdentity(LipsyncTimeFileData data, AudioClip clip)
-    {
-        if (data == null) return false;
-        data.sourceAudioPath = "";
-        data.sourceAudioSha256 = "";
-        if (clip == null) return false;
-
-        string assetPath = AssetDatabase.GetAssetPath(clip);
-        if (string.IsNullOrEmpty(assetPath)) return false;
-
-        assetPath = assetPath.Replace('\\', '/');
-        string projectRoot = Directory.GetParent(Application.dataPath).FullName;
-        string fullPath = Path.GetFullPath(Path.Combine(projectRoot, assetPath));
-        if (!File.Exists(fullPath))
-        {
-            string resolvedPath = Path.GetFullPath(assetPath);
-            if (File.Exists(resolvedPath)) fullPath = resolvedPath;
-        }
-
-        data.sourceAudioPath = assetPath;
-        if (!File.Exists(fullPath)) return false;
-
-        using (SHA256 sha256 = SHA256.Create())
-        using (FileStream stream = File.OpenRead(fullPath))
-            data.sourceAudioSha256 = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-        return !string.IsNullOrEmpty(data.sourceAudioSha256);
-    }
-
     void Generate(string inputText)
     {
         if (sourceAudio == null || string.IsNullOrWhiteSpace(inputText)) return;
@@ -283,9 +251,6 @@ public class LStime_Gen : EditorWindow
         try
         {
             data = BuildTimeFileData(target, inputText, sourceAudio, out buildInfo);
-            bool hasAudioIdentity = AddAudioFileIdentity(data, sourceAudio);
-            if (!hasAudioIdentity)
-                buildInfo += "\nThe source clip has no readable project asset file; its audio path or SHA-256 could not be recorded.";
         }
         catch (Exception e)
         {

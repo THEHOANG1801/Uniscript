@@ -14,8 +14,6 @@ public class LipsyncTimeFileData
     public int version = 1;
     public string sourceText = "";
     public string sourceAudio = "";
-    public string sourceAudioPath = "";
-    public string sourceAudioSha256 = "";
     public float duration;
     public List<LipsyncTimePose> poses = new List<LipsyncTimePose>();
     public List<LipsyncTimeEmotion> emotions = new List<LipsyncTimeEmotion>();
@@ -123,6 +121,7 @@ public partial class LipsyncGM : MonoBehaviour
     public List<VisemeSlot> slots = new List<VisemeSlot>();
 
     [Header("Prebuilt Timeline")]
+    [HideInInspector] public TextAsset presetFile;
     [Tooltip("When assigned, LipsyncGM reads this pose timeline instead of analyzing Text and Audio Clip. Audio can still play through Audio Source.")]
     public TextAsset timeFile;
 
@@ -184,6 +183,8 @@ public partial class LipsyncGM : MonoBehaviour
     bool useAudioTime;
     bool audioStarted;
     float audioWait;
+    AudioClip observedSourceClip;
+    bool observedSourcePlaying;
 
     readonly List<EmoKey> emoKeys = new List<EmoKey>();
     float idleH, idleS;
@@ -283,8 +284,40 @@ public partial class LipsyncGM : MonoBehaviour
 
     public AudioClip GetAudioClip()
     {
-        if (audioClip != null) return audioClip;
-        return audioSource != null ? audioSource.clip : null;
+        if (audioSource != null && audioSource.clip != null) return audioSource.clip;
+        return audioClip;
+    }
+
+    public bool LoadTimeFileForAudio(AudioClip clip)
+    {
+        if (clip == null) return false;
+#if UNITY_EDITOR
+        string[] guids = AssetDatabase.FindAssets("t:TextAsset");
+        string wanted = clip.name + ".lstime";
+        string bestPath = null;
+        foreach (string guid in guids)
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!string.Equals(System.IO.Path.GetFileName(path), wanted, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(audioSource != null && audioSource.clip == clip ? AssetDatabase.GetAssetPath(clip) : null))
+            {
+                string audioPath = AssetDatabase.GetAssetPath(clip).Replace('\\', '/');
+                string timePath = path.Replace('\\', '/');
+                if (timePath.StartsWith(System.IO.Path.GetDirectoryName(audioPath).Replace('\\', '/') + "/", StringComparison.OrdinalIgnoreCase))
+                    bestPath = path;
+            }
+            if (bestPath == null) bestPath = path;
+        }
+
+        if (string.IsNullOrEmpty(bestPath)) return false;
+        TextAsset match = AssetDatabase.LoadAssetAtPath<TextAsset>(bestPath);
+        if (match == null) return false;
+        timeFile = match;
+        ClearTimelineState();
+        return true;
+#else
+        return false;
+#endif
     }
 
     public void ClearAudioCache()
@@ -401,6 +434,42 @@ public partial class LipsyncGM : MonoBehaviour
 
     void LateUpdate()
     {
+        if (audioSource != null)
+        {
+            AudioClip sourceClip = audioSource.clip;
+            bool sourceStarted = audioSource.isPlaying && !observedSourcePlaying;
+            bool sourceClipChanged = sourceClip != observedSourceClip;
+            observedSourceClip = sourceClip;
+            observedSourcePlaying = audioSource.isPlaying;
+
+            if (sourceClip != null)
+            {
+                audioClip = sourceClip;
+                if (sourceClipChanged) ClearAudioCache();
+                if (audioSource.isPlaying && (sourceStarted || sourceClipChanged))
+                {
+                    if (!LoadTimeFileForAudio(sourceClip))
+                    {
+                        playing = false;
+                        useAudioTime = false;
+                        ResetPose();
+                        Debug.LogWarning("LipsyncGM: no matching .lstime found for AudioSource clip '" +
+                                         sourceClip.name + "'. Lipsync was not started.", this);
+                        return;
+                    }
+                    BuildTimeline();
+                    if (duration > 0f && HasBakedData)
+                    {
+                        time = audioSource.time + audioOffset;
+                        playing = true;
+                        useAudioTime = true;
+                        audioStarted = true;
+                        audioWait = 0f;
+                    }
+                }
+            }
+        }
+
         if (!playing) { IdleEmotion(); return; }
 
         if (useAudioTime && audioSource != null)
@@ -741,13 +810,16 @@ public partial class LipsyncGM : MonoBehaviour
 
     public void BuildTimeline()
     {
+        AudioClip currentClip = GetAudioClip();
+        if (timeFile == null && currentClip != null)
+            LoadTimeFileForAudio(currentClip);
         if (timeFile != null)
         {
             BuildTimelineFromFile();
             return;
         }
 
-        BuildTimelineFromInputs(text, GetAudioClip());
+        BuildTimelineFromInputs(text, currentClip);
     }
 
     public LipsyncTimeFileData GenerateTimeFileData(string inputText, AudioClip inputAudio)
@@ -858,6 +930,9 @@ public partial class LipsyncGM : MonoBehaviour
             Debug.LogWarning("LipsyncGM: " + DebugInfo, this);
             return;
         }
+
+        if (!string.IsNullOrEmpty(data.sourceText))
+            text = data.sourceText;
 
         var orderedPoses = new List<LipsyncTimePose>(data.poses);
         orderedPoses.Sort((a, b) =>

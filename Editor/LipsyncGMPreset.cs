@@ -418,7 +418,8 @@ public static class LipsyncGMPreset
     static void MarkDirty(UnityEngine.Object o)
     {
         EditorUtility.SetDirty(o);
-        if (PrefabUtility.IsPartOfPrefabInstance(o)) PrefabUtility.RecordPrefabInstancePropertyModifications(o);
+        if (!Application.isPlaying && PrefabUtility.IsPartOfPrefabInstance(o))
+            PrefabUtility.RecordPrefabInstancePropertyModifications(o);
     }
 
     static NameValue FindNV(List<NameValue> list, string name)
@@ -566,14 +567,96 @@ public static class LipsyncGMPreset
         {
             bool anyClip = false;
             foreach (var s in t.slots) if (s.clip != null) { anyClip = true; break; }
-            if (anyClip && !Application.isPlaying)
+            if (anyClip)
             {
                 try { t.Bake(); sb.AppendLine("Baked poses."); }
                 catch (Exception e) { sb.AppendLine("Bake failed: " + e.Message); }
             }
-            else sb.AppendLine("Bake skipped (needs at least one pose clip, Edit mode).");
+            else sb.AppendLine("Bake skipped (no pose clips are assigned).");
         }
         return sb.ToString().TrimEnd();
+    }
+
+    public static bool TryLoadForSpawnedPrefab(LipsyncGM target, GameObject spawnedRoot, GameObject sourcePrefab, out string report)
+    {
+        report = null;
+        if (target == null || spawnedRoot == null || sourcePrefab == null) return false;
+
+        // Prefer the preset explicitly chosen for this LipsyncGM in its Inspector.
+        // This also handles prefab and rig naming differences in toy catalogs.
+        UnityEngine.Object selectedPreset = target.presetFile != null ? target.presetFile : presetAsset;
+        if (selectedPreset != null)
+        {
+            string selectedError;
+            PresetData selectedData = Parse(selectedPreset, out selectedError);
+            if (selectedData != null)
+            {
+                target.sampleRoot = null;
+                report = Apply(target, selectedData, new ApplyOptions { bake = false });
+                target.Bake();
+                report = "Loaded selected preset " + AssetDatabase.GetAssetPath(selectedPreset) +
+                    " for spawned " + spawnedRoot.name + ". Baked runtime poses.\n" + report;
+                return true;
+            }
+        }
+
+        string prefabPath = AssetDatabase.GetAssetPath(sourcePrefab).Replace('\\', '/');
+        if (string.IsNullOrEmpty(prefabPath))
+        {
+            report = "Cannot locate the source prefab asset for '" + spawnedRoot.name + "'.";
+            return false;
+        }
+        string folder = Path.GetDirectoryName(prefabPath).Replace('\\', '/') + "/Animations/Lipsync";
+        if (!AssetDatabase.IsValidFolder(folder))
+        {
+            report = "Preset folder not found: " + folder;
+            return false;
+        }
+
+        string[] guids = AssetDatabase.FindAssets("t:TextAsset", new[] { folder });
+        UnityEngine.Object soleCandidate = null;
+        PresetData soleData = null;
+        int candidateCount = 0;
+        string parseError = null;
+        foreach (string guid in guids)
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!string.Equals(Path.GetExtension(path), ".lipsync", StringComparison.OrdinalIgnoreCase)) continue;
+            UnityEngine.Object asset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path);
+            string error;
+            PresetData data = Parse(asset, out error);
+            if (data == null) { parseError = error; continue; }
+            candidateCount++;
+            if (soleCandidate != null) { soleCandidate = null; soleData = null; }
+            else { soleCandidate = asset; soleData = data; }
+
+            bool matches = string.Equals(data.rig, sourcePrefab.name, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(Path.GetFileNameWithoutExtension(path), sourcePrefab.name, StringComparison.OrdinalIgnoreCase);
+            if (!matches) continue;
+
+            target.sampleRoot = null;
+            report = Apply(target, data, new ApplyOptions { bake = false });
+            target.Bake();
+            report = "Loaded " + path + " for spawned " + spawnedRoot.name + ". Baked runtime poses.\n" + report;
+            return true;
+        }
+
+        if (candidateCount == 0)
+        {
+            report = parseError != null ? "Could not parse .lipsync preset: " + parseError :
+                "No .lipsync file found in " + folder;
+            return false;
+        }
+        if (candidateCount != 1 || soleCandidate == null || soleData == null)
+        {
+            report = "Found " + candidateCount + " .lipsync files in " + folder + ", but none matched prefab '" + sourcePrefab.name + "'.";
+            return false;
+        }
+        target.sampleRoot = null;
+        report = Apply(target, soleData, new ApplyOptions { bake = false });
+        target.Bake();
+        report = "Loaded " + AssetDatabase.GetAssetPath(soleCandidate) + " for spawned " + spawnedRoot.name + ". Baked runtime poses.\n" + report;
+        return true;
     }
 
     static bool TryParseRole(string s, out LipsyncGM.MouthRole role)
@@ -765,6 +848,7 @@ public static class LipsyncGMPreset
         string err;
         PresetData d = Parse(presetAsset, out err);
         if (d == null) { lastReport = err ?? "No preset selected."; return; }
+        t.presetFile = presetAsset as TextAsset;
         lastReport = "Loaded: " + AssetDatabase.GetAssetPath(presetAsset) + "\n" + Apply(t, d, opt);
         if (notify != null) notify("Preset loaded.");
     }
@@ -781,6 +865,7 @@ public static class LipsyncGMPreset
                 string p = AssetDatabase.GUIDToAssetPath(g);
                 if (!string.IsNullOrEmpty(p)) presetAsset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(p);
             }
+            if (target.presetFile != null) presetAsset = target.presetFile;
         }
 
         EditorGUILayout.LabelField("Preset (bones + pose clips + changed parameters)", EditorStyles.boldLabel);
@@ -789,7 +874,12 @@ public static class LipsyncGMPreset
         {
             EditorGUI.BeginChangeCheck();
             presetAsset = EditorGUILayout.ObjectField("Preset File (.lipsync)", presetAsset, typeof(UnityEngine.Object), false);
-            if (EditorGUI.EndChangeCheck()) Remember();
+            if (EditorGUI.EndChangeCheck())
+            {
+                target.presetFile = presetAsset as TextAsset;
+                EditorUtility.SetDirty(target);
+                Remember();
+            }
             if (GUILayout.Button("Browse", GUILayout.Width(60))) Browse(notify);
         }
 
@@ -814,10 +904,11 @@ public static class LipsyncGMPreset
 
         using (new EditorGUILayout.HorizontalScope())
         {
-            EditorGUI.BeginDisabledGroup(Application.isPlaying);
+            bool wasGuiEnabled = GUI.enabled;
+            GUI.enabled = true;
             if (GUILayout.Button("Load Preset", GUILayout.Height(24)))
                 defer(() => { if (Browse(notify)) LoadNow(target, notify); });
-            EditorGUI.EndDisabledGroup();
+            GUI.enabled = wasGuiEnabled;
             if (GUILayout.Button("Save", GUILayout.Height(24))) defer(() => SaveNow(target, false, notify));
             if (GUILayout.Button("Save As...", GUILayout.Height(24))) defer(() => SaveNow(target, true, notify));
         }
