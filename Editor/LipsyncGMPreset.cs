@@ -254,6 +254,43 @@ public static class LipsyncGMPreset
         return tie ? null : best;
     }
 
+    static Transform ResolvePresetRoot(LipsyncGM target, PresetData data)
+    {
+        if (target.sampleRoot != null) return target.sampleRoot.transform;
+
+        Transform best = null;
+        int bestScore = int.MinValue;
+        Transform[] candidates = target.GetComponentsInChildren<Transform>(true);
+        foreach (Transform candidate in candidates)
+        {
+            int directMatches = 0;
+            int resolvedMatches = 0;
+            foreach (BoneEntry bone in data.bones)
+            {
+                if (string.IsNullOrEmpty(bone.path)) continue;
+                if (candidate.Find(bone.path) != null) directMatches++;
+                if (ResolveBone(candidate, bone.path) != null) resolvedMatches++;
+            }
+
+            bool rigNameMatch = !string.IsNullOrEmpty(data.rig) &&
+                (string.Equals(candidate.name, data.rig, StringComparison.OrdinalIgnoreCase) ||
+                 candidate.name.StartsWith(data.rig + "(", StringComparison.OrdinalIgnoreCase));
+            if (resolvedMatches == 0 && !rigNameMatch) continue;
+
+            int score = directMatches * 100 + resolvedMatches * 10 + (rigNameMatch ? 10000 : 0);
+            if (score > bestScore)
+            {
+                best = candidate;
+                bestScore = score;
+            }
+        }
+
+        if (best != null) return best;
+        Animator childAnimator = target.GetComponentInChildren<Animator>(true);
+        if (childAnimator != null) return childAnimator.transform;
+        return target.GetSampleRoot().transform;
+    }
+
     static AnimationClip LoadClipAt(string assetPath, string clipName)
     {
         if (string.IsNullOrEmpty(assetPath)) return null;
@@ -392,8 +429,13 @@ public static class LipsyncGMPreset
     public static string Apply(LipsyncGM t, PresetData d, ApplyOptions o)
     {
         var sb = new StringBuilder();
-        Transform root = t.GetSampleRoot().transform;
         Undo.RecordObject(t, "Load Lipsync Preset");
+        Transform root = ResolvePresetRoot(t, d);
+        if (t.sampleRoot == null && root != t.transform)
+        {
+            t.sampleRoot = root.gameObject;
+            sb.AppendLine("Sample Root: found child rig '" + root.name + "'.");
+        }
 
         GameObject holder = null;
         try

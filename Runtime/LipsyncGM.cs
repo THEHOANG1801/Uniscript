@@ -224,7 +224,15 @@ public partial class LipsyncGM : MonoBehaviour
     {
         if (sampleRoot != null) return sampleRoot;
         Animator anim = GetComponentInParent<Animator>();
-        return anim != null ? anim.gameObject : gameObject;
+        if (anim != null) return anim.gameObject;
+
+        // LipsyncGM may live on a controller while the animated prefab is spawned
+        // below it (for example PixieCharacterController/ToyContainer/Character).
+        // Prefer the descendant Animator so clip paths resolve against the rig.
+        anim = GetComponentInChildren<Animator>(true);
+        if (anim != null) return anim.gameObject;
+
+        return gameObject;
     }
 
     static string RelPath(Transform t, Transform root)
