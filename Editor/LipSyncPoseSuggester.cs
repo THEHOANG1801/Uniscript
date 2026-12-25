@@ -51,7 +51,7 @@ public static class LipSyncPoseSuggester
             case "FV":   return new P { jaw = 0.12f, fv = 1.00f, wide = 0.15f };
             case "DTNL": return new P { jaw = 0.30f, wide = 0.30f, tUp = 0.5f, tTip = 1.0f };
             case "Happy": return new P { smile = 1.00f, wide = 0.40f, jaw = 0.08f };
-            case "Sad":   return new P { smile = -1.00f, round = 0.10f, press = 0.20f };
+            case "Sad":   return new P { smile = -0.65f, round = 0.07f, press = 0.13f };
             default:     return new P();
         }
     }
@@ -513,6 +513,15 @@ public static class LipSyncPoseSuggester
                     if (members.Contains(a)) { hasAncestor = true; break; }
                 if (hasAncestor) continue;
                 b.t.RotateAround(f.pivot, f.right, jawAngle * w);
+            }
+
+            // Opening the jaw also carries it slightly toward the back of the head.
+            // Use the detected face-forward basis so this works for rotated rigs.
+            foreach (var b in f.bones)
+            {
+                if (b.role != Role.Jaw) continue;
+                b.t.position += -f.fwd * (0.20f * W * p.jaw * amp);
+                break;
             }
         }
 

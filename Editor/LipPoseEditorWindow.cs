@@ -627,8 +627,9 @@ public class LipPoseEditorWindow : EditorWindow
         scroll = EditorGUILayout.BeginScrollView(scroll);
 
         EditorGUILayout.LabelField("Viseme / Pose", EditorStyles.boldLabel);
+        EditorGUILayout.LabelField("Viseme");
         EditorGUI.BeginChangeCheck();
-        int ni = EditorGUILayout.Popup("Viseme", slotIndex, LipSyncPoseSuggester.VisemeNames);
+        int ni = GUILayout.SelectionGrid(slotIndex, LipSyncPoseSuggester.VisemeNames, 6, EditorStyles.miniButton);
         if (EditorGUI.EndChangeCheck())
         {
             int sel = ni;
