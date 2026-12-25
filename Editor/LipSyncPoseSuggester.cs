@@ -545,6 +545,45 @@ public static class LipSyncPoseSuggester
 
             b.t.position += (f.right * dx + f.up * dy + f.fwd * dz) * amp;
         }
+
+
+        // BMP presses the upper and lower lips toward one another around world X.
+        if (p.press > 0.95f)
+        {
+            foreach (var b in f.bones)
+            {
+                if (b.role == Role.UpperLip) b.t.Rotate(Vector3.right, 15f * amp, Space.World);
+                else if (b.role == Role.LowerLip) b.t.Rotate(Vector3.right, -15f * amp, Space.World);
+            }
+        }
+
+        // Give the lower lip and lower teeth extra clearance when the mouth opens.
+        if (p.jaw > 0f)
+        {
+            BoneInfo centerLowerLip = null;
+            int lowerLipCount = 0;
+            foreach (var b in f.bones)
+            {
+                if (b.role != Role.LowerLip) continue;
+                lowerLipCount++;
+                if (centerLowerLip == null || Mathf.Abs(b.nx) < Mathf.Abs(centerLowerLip.nx))
+                    centerLowerLip = b;
+            }
+
+            foreach (var b in f.bones)
+            {
+                float lowerDrop = 0f;
+                if (b.role == Role.TeethLower) lowerDrop = 0.10f;
+                else if (b.role == Role.LowerLip)
+                    lowerDrop = lowerLipCount >= 3 && b == centerLowerLip ? 0.15f : 0.10f;
+
+                if (lowerDrop > 0f)
+                    b.t.position -= f.up * (W * lowerDrop * p.jaw * amp);
+
+                if (b.role == Role.Corner)
+                    b.t.position -= f.fwd * (W * 0.15f * p.jaw * amp);
+            }
+        }
     }
 
     static void CaptureAll(Transform[] all, Vector3[] pos, Quaternion[] rot, Vector3[] scl)
